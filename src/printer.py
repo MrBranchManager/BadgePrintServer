@@ -25,8 +25,12 @@ class ThermalPrinter:
 
     def print_image(self, image: Image.Image) -> bool:
         if not self.printer:
-            logger.error("Printer not connected. Call connect() first.")
-            return False
+            try:
+                logger.info("Printer not connected, attempting connection...")
+                self.connect()
+            except Exception as e:
+                logger.error(f"Failed to connect to printer: {e}")
+                return False
         
         try:
             self.printer.image(image, high_density_vertical=True, high_density_horizontal=True)
@@ -38,6 +42,7 @@ class ThermalPrinter:
             
         except Exception as e:
             logger.error(f"Failed to print badge: {e}")
+            self.printer = None
             return False
 
     def print_raw(self, image: Image.Image) -> bool:

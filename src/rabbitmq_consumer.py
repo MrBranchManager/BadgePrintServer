@@ -51,6 +51,9 @@ class RabbitMQConsumer:
             raise RuntimeError("Not connected to RabbitMQ. Call connect() first.")
         
         def on_message(ch, method, properties, body):
+            retry_count = properties.headers.get('x-retry-count', 0) if properties.headers else 0
+            max_retries = 3
+            
             try:
                 message = json.loads(body)
                 logger.info(f"Received message: {message.get('job_id', 'unknown')}")
@@ -63,12 +66,35 @@ class RabbitMQConsumer:
                     ch.basic_ack(delivery_tag=method.delivery_tag)
                     logger.info(f"Message acknowledged: {message.get('job_id', 'unknown')}")
                 else:
-                    ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
-                    logger.error(f"Message rejected: {message.get('job_id', 'unknown')}")
+                    if retry_count < max_retries:
+                        headers = {'x-retry-count': retry_count + 1}
+                        ch.basic_publish(
+                            exchange='',
+                            routing_key=method.routing_key,
+                            body=body,
+                            properties=pika.BasicProperties(headers=headers, delivery_mode=2)
+                        )
+                        ch.basic_ack(delivery_tag=method.delivery_tag)
+                        logger.warning(f"Message requeued for retry {retry_count + 1}/{max_retries}: {message.get('job_id', 'unknown')}")
+                    else:
+                        ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                        logger.error(f"Message rejected after {max_retries} retries: {message.get('job_id', 'unknown')}")
                     
             except Exception as e:
                 logger.error(f"Error processing message: {e}")
-                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                if retry_count < max_retries:
+                    headers = {'x-retry-count': retry_count + 1}
+                    ch.basic_publish(
+                        exchange='',
+                        routing_key=method.routing_key,
+                        body=body,
+                        properties=pika.BasicProperties(headers=headers, delivery_mode=2)
+                    )
+                    ch.basic_ack(delivery_tag=method.delivery_tag)
+                    logger.warning(f"Message requeued after exception, retry {retry_count + 1}/{max_retries}")
+                else:
+                    ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                    logger.error(f"Message rejected after {max_retries} retries due to repeated exceptions")
         
         self.channel.basic_qos(prefetch_count=1)
         self.channel.basic_consume(queue=self.queue, on_message_callback=on_message)
